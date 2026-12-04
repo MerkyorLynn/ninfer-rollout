@@ -8,7 +8,8 @@ namespace ninfer::models::moe::offload {
 namespace {
 
 std::int32_t hybrid_token_limit(HybridPolicy policy, std::uint32_t workers) {
-    if (policy.max_tokens <= 0 || policy.reference_workers == 0 || workers == 0)
+    if (policy.max_tokens == 0) return 0;
+    if (policy.max_tokens < 0 || policy.reference_workers == 0 || workers == 0)
         throw std::invalid_argument("MoE hybrid policy requires positive limits and team size");
     const auto maximum = static_cast<std::uint64_t>(policy.max_tokens);
     return static_cast<std::int32_t>(
@@ -32,9 +33,11 @@ void size_resources(Plan& plan, std::int32_t max_tokens,
                 layer.hybrid_physical_tokens =
                     std::max(layer.hybrid_physical_tokens, geometry.physical_tokens);
         }
-        plan.bridge.include(describe_execution(layer.spec.profile, ops::ExpertSubsetKind::MaskOnes,
-                                               layer.spec.epilogue, 1,
-                                               layer.hybrid_physical_tokens));
+        if (layer.hybrid_physical_tokens) {
+            plan.bridge.include(describe_execution(layer.spec.profile, ops::ExpertSubsetKind::MaskOnes,
+                                                   layer.spec.epilogue, 1,
+                                                   layer.hybrid_physical_tokens));
+        }
         masks += std::size_t(layer.spec.profile.routed.experts) * sizeof(std::int32_t);
     }
     plan.device_bytes = masks + plan.bridge.device_frame_bytes + plan.cache.config.capacity_bytes +
@@ -234,7 +237,7 @@ Plan describe_plan(std::span<const ExpertBankCacheSpec> banks, std::span<const L
         if (spec.bank.index >= banks.size() || out.layer_indices_[spec.bank.index] != SIZE_MAX ||
             count <= 0 || banks[spec.bank.index].resident ||
             banks[spec.bank.index].gate_up.region.count != std::uint32_t(count) ||
-            spec.priority.size() != std::size_t(count) || spec.hybrid.max_tokens <= 0 ||
+            spec.priority.size() != std::size_t(count) || spec.hybrid.max_tokens < 0 ||
             spec.hybrid.reference_workers == 0)
             throw std::invalid_argument("MoE layer does not match its scheduled expert bank");
         std::vector<bool> seen(count);

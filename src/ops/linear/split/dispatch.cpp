@@ -46,6 +46,11 @@ const SplitShape& select(ProjectionProfile weights, const auto& rows) {
     case QType::BF16: {
         const std::array shapes{
 #if NINFER_TARGET_RTX5090
+            &kBf16SplitN8192K2048,
+            &kBf16SplitN1664K2048,
+            &kBf16SplitN9856K2048,
+            &kBf16SplitN1152K2048,
+            &kBf16SplitN12288K2048,
             &kBf16SplitN8576K2304,
             &kBf16SplitN6528K2304,
             &kBf16SplitN5120K2304,

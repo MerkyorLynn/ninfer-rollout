@@ -155,7 +155,10 @@ void prepare_control_tokens(models::frontend::TextResources& resources) {
 void parse_resources(FrontendResources& resources, std::uint32_t embedding_rows,
                      std::optional<MediaGeometry> vision) {
     models::frontend::parse_text_resources(resources.text, embedding_rows);
-    prepare_control_tokens(resources.text);
+    if (resources.qwen4_reasoning)
+        models::frontend::prepare_control_tokens(resources.text, "</think>", "</think>", true);
+    else
+        prepare_control_tokens(resources.text);
     if (vision) {
         for (const auto bytes :
              {resources.preprocessor_config_json, resources.video_preprocessor_config_json}) {

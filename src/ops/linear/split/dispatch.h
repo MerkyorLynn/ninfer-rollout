@@ -31,6 +31,8 @@ struct SplitBiasShape {
 template <int... Rows>
 inline constexpr std::array kSplitRows{Rows...};
 
+extern const SplitShape kBf16SplitN8192K2048, kBf16SplitN1664K2048, kBf16SplitN9856K2048;
+extern const SplitShape kBf16SplitN1152K2048, kBf16SplitN12288K2048;
 extern const SplitShape kBf16SplitN20480K1536;
 extern const SplitShape kBf16SplitN3072K4096;
 extern const SplitShape kBf16SplitN1152K2560, kBf16SplitN7296K2560;

@@ -166,6 +166,7 @@ public:
     std::size_t workspace_bytes(ExpertBankId bank, std::int32_t first, std::int32_t last,
                                 bool masked_tokens) const override {
         const auto& layer = plan_->layer(bank);
+        if (!layer.hybrid_max_tokens) return 0;
         const auto limit =
             masked_tokens ? (plan_->team.worker_cpus.empty() ? last : layer.hybrid_physical_tokens)
                           : layer.hybrid_max_tokens;

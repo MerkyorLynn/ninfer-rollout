@@ -476,6 +476,13 @@ public:
     std::unique_ptr<text::GrammarSession> grammar;
     bool saw_content = false;
 
+    std::string_view presentation_bytes(TokenId token, const text::DecodedTokenView& decoded) const {
+        if (!decoded.special || preserve_special ||
+            (preview_state.in_reasoning && reasoning && reasoning->special_close == token))
+            return decoded.bytes;
+        return {};
+    }
+
     void accept_grammar(std::span<const TokenId> tokens) {
         if (!grammar) { return; }
         try {
@@ -494,9 +501,11 @@ OutputSession& OutputSession::operator=(OutputSession&&) noexcept = default;
 
 ReasoningFormat::ReasoningFormat(std::string close_,
                                  std::shared_ptr<const std::vector<TokenId>> control_tokens_,
-                                 bool strip_content_leading_, std::string content_open_)
+                                 bool strip_content_leading_, std::string content_open_,
+                                 std::optional<TokenId> special_close_)
     : close(std::move(close_)), content_open(std::move(content_open_)),
-      control_tokens(std::move(control_tokens_)), strip_content_leading(strip_content_leading_) {}
+      control_tokens(std::move(control_tokens_)), strip_content_leading(strip_content_leading_),
+      special_close(special_close_) {}
 
 OutputSession::OutputSession(OutputSessionOptions options, std::unique_ptr<BodyDecoder> body,
                              std::unique_ptr<text::GrammarSession> grammar,
@@ -698,8 +707,7 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
         }
 
         StopMatch match;
-        const std::string_view bytes =
-            !impl_->preserve_special && decoded.special ? std::string_view{} : decoded.bytes;
+        const std::string_view bytes = impl_->presentation_bytes(token, decoded);
         feed_token_bytes(impl_->preview_state, bytes, impl_->policy, impl_->preview_output, count,
                          &match);
 
@@ -809,8 +817,7 @@ runtime::OutputDecision OutputSession::preview_control(std::span<const TokenId> 
         const ninfer::text::DecodedTokenView decoded = impl_->tokenizer->decoded_token(token);
         if (impl_->preview_state.in_reasoning) { ++impl_->preview_state.reasoning_tokens; }
         feed_semantic_thinking(impl_->preview_semantic, decoded.bytes);
-        const std::string_view presentation_bytes =
-            !impl_->preserve_special && decoded.special ? std::string_view{} : decoded.bytes;
+        const std::string_view presentation_bytes = impl_->presentation_bytes(token, decoded);
         feed_token_bytes(impl_->preview_state, presentation_bytes, impl_->policy,
                          impl_->preview_output, static_cast<std::uint32_t>(index + 1), nullptr);
     }

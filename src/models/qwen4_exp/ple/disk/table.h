@@ -6,16 +6,20 @@
 
 namespace ninfer::models::qwen4_exp::ple::disk {
 
-inline constexpr std::size_t kRowBytes = kRowElements / 2 + kRowElements / 16;
+inline constexpr std::size_t kNf4RowBytes = kRowElements / 2 + kRowElements / 16;
+inline constexpr std::size_t kFp8RowElements = 128;
+inline constexpr std::size_t kMaxRowBytes = kFp8RowElements + sizeof(std::uint16_t);
 
 struct TableGeometry {
     std::size_t max_row_segments = 0;
     std::size_t memory_alignment = 4096, read_alignment = 4096;
+    bool separate_scale_plane = false;
 };
 
 struct RowSource {
     artifact::FileObjectView object;
-    std::uint64_t offset; // Encoded row's byte offset within object.
+    std::uint64_t offset, scale_offset;
+    std::size_t code_bytes;
     const Nf4Bf16Lut* lut;
 };
 

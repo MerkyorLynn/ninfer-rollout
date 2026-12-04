@@ -18,10 +18,12 @@ OutputResources::OutputResources(const models::frontend::TextResources& resource
     const auto& control = resources.control_tokens;
     if (!control || control->empty())
         throw std::invalid_argument("thinking control tokens have not been prepared");
+    const auto close_token = resources.special_reasoning_close;
     normal = std::make_shared<const models::frontend::ReasoningFormat>(std::string(kThinkClose),
-                                                                       control, true);
+        control, true, std::string{}, close_token);
     constrained = std::make_shared<const models::frontend::ReasoningFormat>(
-        std::string(kCanonicalReasoningCloseSerialization), control, false);
+        std::string(close_token ? kThinkClose : kCanonicalReasoningCloseSerialization),
+        control, false, std::string{}, close_token);
 }
 
 models::frontend::OutputSession create_output_session(
@@ -61,7 +63,7 @@ models::frontend::OutputSession create_output_session(
                                "one output language");
         }
         try {
-            const auto close = prompt.starts_in_reasoning ? kCanonicalReasoningCloseSerialization
+            const auto close = prompt.starts_in_reasoning ? std::string_view(resources.constrained->close)
                                                           : std::string_view{};
             if (tool_constraint) {
                 for (const auto& tool : tool_contract->tools) {

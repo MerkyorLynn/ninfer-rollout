@@ -19,7 +19,7 @@ template <class Word, bool Ragged>
 __global__ void extract_kernel(const __grid_constant__ ExtractArguments a) {
     constexpr int width = sizeof(Word) / 2;
     const int c         = (blockIdx.x * blockDim.x + threadIdx.x) * width;
-    if (c >= kChannels) return;
+    if (c >= a.before_column) return;
     const int b = blockIdx.y;
     if (a.live && !a.live[b]) return;
     const int accepted = a.accepted[b];
@@ -56,7 +56,7 @@ void launch_extract(const ExtractArguments& args, int batch, cudaStream_t stream
             slice.record_starts += offset;
         else
             slice.records += std::int64_t(offset) * args.record_batch;
-        extract_kernel<Word, Ragged><<<dim3(kChannels / 256, count), threads, 0, stream>>>(slice);
+        extract_kernel<Word, Ragged><<<dim3(args.before_column / 256, count), threads, 0, stream>>>(slice);
     });
     CUDA_CHECK(cudaGetLastError());
 }
@@ -83,10 +83,10 @@ void execute_extract(const ConstPleConvStateView& before, const Tensor& records,
         static_cast<const std::int64_t*>(after.history.records.byte_offsets.data),
         static_cast<const std::int32_t*>(accepted.data),
         live,
-        kChannels,
+        records.ne[0],
         records.nb[1] / 2,
         records.nb[2] / 2,
-        kChannels,
+        records.ne[0],
         record_starts};
     const auto launch = record_starts
                             ? select_extract<true>(before.history, records, after.history)

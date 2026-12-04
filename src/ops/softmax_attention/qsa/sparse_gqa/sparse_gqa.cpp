@@ -14,7 +14,9 @@ using namespace detail::qsa;
 void validate_profile(KvCacheStorage storage, int query_heads, int kv_heads, int batch, int lo,
                       int hi, int sms) {
     constexpr ViewValidation v{"qsa_sparse_gqa"};
-    v.require(query_heads == registered_query_heads(kv_heads) && query_heads > 0, "query/KV heads");
+    v.require(supports_query_heads(query_heads, kv_heads), "query/KV heads");
+    v.require(query_heads != 16 || storage == KvCacheStorage::BFloat16,
+              "16-query-head QSA requires BF16 KV storage");
     v.require(
         storage == KvCacheStorage::BFloat16 || storage == KvCacheStorage::Fp8E4m3fnGroup128Ue8m0 ||
             storage == KvCacheStorage::Int8Group64 || storage == KvCacheStorage::Nvfp4Group16 ||

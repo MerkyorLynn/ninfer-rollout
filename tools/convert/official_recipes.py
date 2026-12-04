@@ -751,6 +751,77 @@ def inkling2(model, recipe, sources):
                 recipe.use(name, input_name, activation_policy=policy)
 
 
+def qwen4_35b_a3b_fp8(model, recipe, sources):
+    """Keep official Qwen4 FP8 codes and multipliers in the V3 text/MTP package."""
+    config = model.config
+    expected = {
+        "hidden_size": 2048,
+        "num_hidden_layers": 40,
+        "hc_count": 4,
+        "hc_lowrank": 256,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 2,
+        "head_dim": 256,
+        "num_experts": 256,
+        "num_experts_per_tok": 8,
+        "moe_intermediate_size": 512,
+        "shared_expert_intermediate_size": 512,
+        "ple_layer_ids": [1],
+        "split_ngram_parts": 128,
+        "ple_shard_shape": [1250028, 128],
+        "ple_embed_dim": 2048,
+        "language_model_only": True,
+    }
+    for name, value in expected.items():
+        if config.get(name) != value:
+            raise ValueError(f"qwen4_35b_a3b_fp8 requires {name}={value!r}")
+    recipe.provenance.update(
+        mapping="qwen4_35b_a3b",
+        expert_scale_semantics="e4m3fn_times_fp32_block128x128",
+        ple_scale_semantics="published_bf16_scalar_repeated_per_row",
+        q_gate_order="interleaved_by_head_in_source_all_query_then_all_gate_in_artifact",
+    )
+    recipe.place("text/*", (0,))
+    layers = [f"text/layers/{layer}/" for layer in range(config["num_hidden_layers"])]
+    if "mtp" in model.components:
+        recipe.place("mtp/*", (1,))
+        for name in ("token_embedding", "output_head"):
+            recipe.share(f"mtp/{name}", f"text/{name}")
+        layers.append("mtp/layers/0/")
+
+    hidden, inner, experts = (config[name] for name in
+                             ("hidden_size", "moe_intermediate_size", "num_experts"))
+    width = hidden * inner
+    for layer, path in enumerate(layers):
+        parts = {}
+        for role in ("gate", "up", "down"):
+            name = path + "moe/experts/" + role
+            parameter = model.parameters[name]
+            matrices = parameter.source.matrix_sources
+            if len(matrices) != experts:
+                raise ValueError(f"{name}: expected {experts} FP8 expert matrices")
+            parts[role] = [(name, e * width, (e + 1) * width, matrix)
+                           for e, matrix in enumerate(matrices)]
+            recipe.use(name, parameter.inputs[0], activation_policy="AllowA8")
+        gate_up = [matrix for group in zip(parts["gate"], parts["up"], strict=True)
+                   for matrix in group]
+        for order, (sources_, shape) in enumerate((
+            (gate_up, (experts, 2 * inner, hidden)),
+            (parts["down"], (experts, hidden, inner)),
+        )):
+            recipe.parent(sources_, shape=shape, format="fp8_e4m3fn_block128x128_fp32",
+                          method=import_encoded, order=(2, layer, order))
+
+    name = "text/layers/1/ple/table"
+    rows, columns = config["ple_shard_shape"]
+    shards = model.parameters[name].source.matrix_sources
+    if len(shards) != config["split_ngram_parts"]:
+        raise ValueError("official FP8 PLE table is missing shards")
+    for shard, source in enumerate(shards):
+        recipe.parent([(name, shard * rows * columns, (shard + 1) * rows * columns, source)],
+                      shape=(rows, columns), format=FP8, method=import_encoded, order=(3, shard))
+
+
 RECIPES = {
     "glm5next": glm5next,
     "glm5next_fp4_local": glm5next_fp4_local,
@@ -761,4 +832,5 @@ RECIPES = {
     "qwen3_8_27b_nvfp4": qwen3_8_27b_nvfp4,
     "qwen3_6_35b_a3b": qwen3_6_35b_a3b,
     "qwen3_8_flash_next": qwen3_8_flash_next,
+    "qwen4_35b_a3b_fp8": qwen4_35b_a3b_fp8,
 }

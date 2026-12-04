@@ -157,6 +157,7 @@ qwen::FrontendResources bind_resources(artifact::Binder& binder, const Config& c
         out.video_preprocessor_config_json = resource("vision", "video_preprocessor_config.json");
         media = {c.vision->patch_size, c.vision->temporal_patch_size, c.vision->spatial_merge_size};
     }
+    out.qwen4_reasoning = true;
     qwen::parse_resources(out, c.text.vocabulary, media);
     return out;
 }

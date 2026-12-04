@@ -102,7 +102,7 @@ std::size_t capacity(Weights weights, std::int32_t first, std::int32_t last) {
         if (route.last < first || route.first > last) continue;
         peak = std::max(
             peak,
-            layout(weights.kind, std::min(last, route.last), split_factor(route.plan.down)).bytes);
+            layout(weights.kind, std::min(last, route.last), split_factor(route.plan.down), weights.up.k).bytes);
     }
     return peak;
 }

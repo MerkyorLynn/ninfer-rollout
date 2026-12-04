@@ -40,12 +40,14 @@ struct ToolOutputError {
 // Immutable model-provided reasoning and content framing.
 struct ReasoningFormat {
     ReasoningFormat(std::string close, std::shared_ptr<const std::vector<TokenId>> control_tokens,
-                    bool strip_content_leading, std::string content_open = {});
+                    bool strip_content_leading, std::string content_open = {},
+                    std::optional<TokenId> special_close = {});
     std::string close;
     // An optional alternative ending reasoning; its bytes belong to the content channel.
     std::string content_open;
     std::shared_ptr<const std::vector<TokenId>> control_tokens;
     bool strip_content_leading;
+    std::optional<TokenId> special_close;
 };
 
 // Consumes committed content only; format-specific branches never enter Engine.

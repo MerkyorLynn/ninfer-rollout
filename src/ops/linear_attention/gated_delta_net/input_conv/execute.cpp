@@ -1,4 +1,5 @@
 #include "core/platform.h"
+#include "ops/linear/split/dispatch.h"
 #include "ops/linear_attention/gated_delta_net/input_conv/execute.h"
 #include "ops/linear_attention/gated_delta_net/input_conv/fp8/launch.h"
 #include "ops/linear_attention/gated_delta_net/input_conv/nvfp4/launch.h"
@@ -14,6 +15,14 @@ void launch_projection(const Tensor& x, const WeightOperands& weights, Projected
                        ProjectionPlan plan, const Scratch& scratch, cudaStream_t stream) {
     const auto& w = *weights.first;
     switch (weights.format) {
+    case Format::Bf16:
+#if NINFER_TARGET_RTX5090
+        linear_split::kBf16SplitN12288K2048.launch(x, {w, nullptr},
+                                                  std::array{out.qkv, out.z}, nullptr, stream);
+        break;
+#else
+        throw std::invalid_argument("GDN input: BF16 projection is unavailable on this target");
+#endif
     case Format::Q4Q5:
         q4_q5_gdn_input_dispatch(x, w, *weights.second, out.qkv, out.z, stream);
         break;

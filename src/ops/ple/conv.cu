@@ -4,7 +4,6 @@
 
 namespace ninfer::ops::detail::ple {
 namespace {
-constexpr int kChannelTiles = kChannels / 256;
 
 inline ConvArguments conv_arguments(const Tensor& residual, const Tensor& gated,
                                     const Tensor& kernel, const PleBatchView& batch,
@@ -22,7 +21,7 @@ inline ConvArguments conv_arguments(const Tensor& residual, const Tensor& gated,
             static_cast<const std::int32_t*>(batch.valid_columns.data),
             static_cast<const std::int32_t*>(current.offsets.data),
             static_cast<const std::int64_t*>(before.history.records.byte_offsets.data),
-            kChannels,
+            residual.ne[0] * kStreams,
             current.values.nb[1] / 2,
             current.values.nb[2] / 2,
             residual.ne[2],
@@ -38,7 +37,7 @@ template <bool Ragged>
 void launch_tiled_conv(const ConvArguments& a, cudaStream_t stream) {
     const auto tiles = (std::int64_t(a.tokens) + 7) / 8;
     conv_add_tiled_kernel<128, 2, 8, Ragged>
-        <<<conv_grid(tiles * a.batch * kChannelTiles), 128, 0, stream>>>(a);
+        <<<conv_grid(tiles * a.batch * (a.history_column / 256)), 128, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -46,28 +45,28 @@ template <int Block, int Width, bool Ragged>
 void launch_conv_add(const ConvArguments& a, cudaStream_t stream) {
     const auto columns = std::int64_t(a.tokens) * a.batch;
     conv_add_kernel<Block, Width, Ragged>
-        <<<conv_grid(columns * kChannelTiles), Block, 0, stream>>>(a);
+        <<<conv_grid(columns * (a.history_column / 256)), Block, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
-template <int Block, int Width, bool WithConv, bool Ragged>
+template <int Block, int Width, bool WithConv, bool Ragged, int Features>
 void launch_conv_norm(const ConvArguments& a, cudaStream_t stream) {
     if constexpr (!WithConv) launch_tiled_conv<Ragged>(a, stream);
     const auto groups = std::int64_t(a.tokens) * a.batch * kStreams;
-    conv_norm_kernel<Block, Width, WithConv, Ragged><<<conv_grid(groups), Block, 0, stream>>>(a);
+    conv_norm_kernel<Block, Width, WithConv, Ragged, Features><<<conv_grid(groups), Block, 0, stream>>>(a);
     CUDA_CHECK(cudaGetLastError());
 }
 
 using ConvLaunch = void (*)(const ConvArguments&, cudaStream_t);
 
-template <bool Ragged>
+template <bool Ragged, int Features>
 ConvLaunch select_conv(const ConvArguments& a, bool paired, bool wide_history,
                        int multiprocessors) {
     const auto columns = std::int64_t(a.tokens) * a.batch;
     if (a.normalized) {
-        if (!paired) return launch_conv_norm<256, 1, true, Ragged>;
+        if (!paired) return launch_conv_norm<256, 1, true, Ragged, Features>;
         if (columns * kStreams <= 2LL * multiprocessors)
-            return launch_conv_norm<512, 2, true, Ragged>;
+            return launch_conv_norm<512, 2, true, Ragged, Features>;
 #if NINFER_TARGET_SPARK
         if (columns >= 1024) {
             bool aligned = wide_history;
@@ -75,13 +74,13 @@ ConvLaunch select_conv(const ConvArguments& a, bool paired, bool wide_history,
                 aligned &= reinterpret_cast<std::uintptr_t>(p) % 8 == 0;
             aligned &= a.history_column % 4 == 0 && a.record_column % 4 == 0;
             if constexpr (!Ragged) aligned &= a.record_batch % 4 == 0;
-            if (aligned) return launch_conv_norm<512, 4, true, Ragged>;
+            if (aligned) return launch_conv_norm<512, 4, true, Ragged, Features>;
         }
 #else
         // Reuse across tokens pays for a separate norm launch in this extent range.
-        if (columns >= 1024 && columns <= 2304) return launch_conv_norm<256, 2, false, Ragged>;
+        if (columns >= 1024 && columns <= 2304) return launch_conv_norm<256, 2, false, Ragged, Features>;
 #endif
-        return launch_conv_norm<256, 2, true, Ragged>;
+        return launch_conv_norm<256, 2, true, Ragged, Features>;
     }
     if (paired && a.tokens >= 128) return launch_tiled_conv<Ragged>;
     return paired ? launch_conv_add<128, 2, Ragged> : launch_conv_add<256, 1, Ragged>;
@@ -105,8 +104,12 @@ void execute_conv(const Tensor& residual, const Tensor& gated, const Tensor& ker
     }
     const bool wide   = field_aligned(before.history, 8);
     const int sms     = execution.multiprocessor_count();
-    const auto launch = args.token_to_seq ? select_conv<true>(args, paired, wide, sms)
-                                          : select_conv<false>(args, paired, wide, sms);
+    const auto select = [&]<int Features>() {
+        return args.token_to_seq ? select_conv<true, Features>(args, paired, wide, sms)
+                                 : select_conv<false, Features>(args, paired, wide, sms);
+    };
+    const auto launch = residual.ne[0] == 2048 ? select.template operator()<2048>()
+                                               : select.template operator()<2560>();
     launch(args, execution.stream());
 }
 } // namespace

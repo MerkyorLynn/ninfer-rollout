@@ -10,7 +10,8 @@ import torch
 
 from .model import Model, Parameter
 from .qwen_resources import load_qwen_resources
-from .sources.logical import LogicalSource, select_rows, transpose_source
+from .sources.fp8_block import fp8_block_source
+from .sources.logical import EncodedRows, LogicalSource, select_rows, transpose_source
 from .sources.safetensors import SafetensorsSource, tensor_source
 
 
@@ -21,10 +22,20 @@ def _positive(raw, key):
     return value
 
 
+def _official_fp8(source):
+    return source.get("architectures") == ["Qwen4MoeForConditionalGeneration"]
+
+
 def text_config(source):
+    if _official_fp8(source):
+        quant = source.get("quantization_config", {})
+        if (source.get("model_type") != "qwen4_moe" or
+            quant.get("quant_method") != "fp8" or quant.get("weight_block_size") != [128, 128]):
+            raise ValueError("expected official Qwen4 128x128 FP8 checkpoint")
     if source.get("architectures") not in (
         ["Qwen4ExpForConditionalGeneration"],
         ["Qwen4ExpForCausalLM"],
+        ["Qwen4MoeForConditionalGeneration"],
     ):
         raise ValueError("expected Qwen4Exp architecture")
     raw = source.get("text_config", source)
@@ -133,9 +144,43 @@ def bank_source(store, name, shape, role):
     return LogicalSource(shape, f"{store.path}:{name}/{role}", read)
 
 
+def _concatenate_sources(shape, sources, label):
+    width = prod(sources[0].shape)
+    if any(prod(source.shape) != width for source in sources) or prod(shape) != width * len(sources):
+        raise ValueError(f"{label}: inconsistent source extents")
+
+    def read(begin, end):
+        chunks = []
+        while begin < end:
+            index, local = divmod(begin, width)
+            stop = min(end, (index + 1) * width)
+            chunks.append(sources[index].values(local, local + stop - begin))
+            begin = stop
+        return torch.cat(chunks) if chunks else torch.empty(0, dtype=torch.float32)
+
+    return LogicalSource(shape, label, read, matrix_sources=tuple(sources))
+
+
+def _scaled_ple_source(store, name, shape, scale):
+    rows, width = shape
+    format = "fp8_e4m3fn_row_bf16"
+
+    def encoded(first, last):
+        codes = store.read_flat(name, first * width, last * width)
+        return EncodedRows(format, codes.view(torch.uint8).reshape(last - first, width),
+                           scale.expand(last - first).contiguous())
+
+    def values(begin, end):
+        return store.read_flat(name, begin, end).float() * scale.float()
+
+    return LogicalSource((rows, width), f"{store.path}:{name}", values, encoded,
+                         encoded_format=format)
+
+
 class Builder:
     def __init__(self, model, base, cfg):
         self.model, self.base, self.cfg = model, base, cfg
+        self.official_fp8 = _official_fp8(base.config)
         self.consumed = set()
 
     def add(
@@ -366,11 +411,17 @@ class Builder:
         )
         for role in ("gate", "up", "down"):
             shape = (e, h, i) if role == "down" else (e, i, h)
-            source = (
-                s + "mlp.experts." + ("down_proj" if role == "down" else "gate_up_proj")
-            )
-            self.consumed.add(source)
-            ref = bank_source(self.base, source, shape, role)
+            if self.official_fp8:
+                matrices = []
+                for expert in range(e):
+                    prefix = f"{s}mlp.experts.{expert}.{role}_proj"
+                    matrices.append(fp8_block_source(self.base, prefix, shape[1:], scale_dtype="F32"))
+                    self.consumed.update((prefix + ".weight", prefix + ".weight_scale_inv"))
+                ref = _concatenate_sources(shape, matrices, f"{s}experts/{role}")
+            else:
+                source = s + "mlp.experts." + ("down_proj" if role == "down" else "gate_up_proj")
+                self.consumed.add(source)
+                ref = bank_source(self.base, source, shape, role)
             inp = p + "moe/experts/product" if role == "down" else p + "moe_input"
             name = p + "moe/experts/" + role
             self.model.add(
@@ -402,10 +453,11 @@ class Builder:
             for j in range(self.cfg["split_ngram_parts"])
         ]
         shard_shape = self.base.describe(names[0]).shape
+        dtype = "F8_E4M3" if self.official_fp8 else "BF16"
         for name in names:
             if (
                 self.base.describe(name).shape != shard_shape
-                or self.base.describe(name).dtype != "BF16"
+                or self.base.describe(name).dtype != dtype
             ):
                 raise ValueError("inconsistent PLE shards")
         width = prod(shard_shape)
@@ -423,11 +475,20 @@ class Builder:
 
         shape = (len(names) * shard_shape[0], shard_shape[1])
         self.consumed.update(names)
-        self.model.add(
-            Parameter(
-                p + "ple/table", shape, LogicalSource(shape, "PLE shard bank", read)
-            )
-        )
+        if self.official_fp8:
+            scale_name = s + "ple.ple_embedding.ngram_embedding.weight_scale"
+            info = self.base.describe(scale_name)
+            if info.shape != (1,) or info.dtype != "BF16":
+                raise ValueError(f"{scale_name}: expected one BF16 PLE multiplier")
+            scale = self.base.read_flat(scale_name)
+            if not bool(torch.isfinite(scale).all()) or not bool((scale > 0).all()):
+                raise ValueError(f"{scale_name}: expected a positive finite PLE multiplier")
+            self.consumed.add(scale_name)
+            shards = [_scaled_ple_source(self.base, name, shard_shape, scale) for name in names]
+            table = _concatenate_sources(shape, shards, "FP8 PLE shard bank")
+        else:
+            table = LogicalSource(shape, "PLE shard bank", read)
+        self.model.add(Parameter(p + "ple/table", shape, table))
         controls = []
         for role, n in [
             ("layer_multipliers", self.cfg["ngram_size"]),
@@ -533,6 +594,11 @@ def build_model(
     if "text" not in selected or selected - {"text", "vision", "mtp"}:
         raise ValueError("Qwen4Exp supports text, vision and mtp components")
     cfg = text_config(base.config)
+    official_fp8 = _official_fp8(base.config)
+    if official_fp8 and "vision" in selected:
+        raise ValueError("Qwen4 FP8 conversion supports text and native MTP")
+    if official_fp8:
+        cfg["language_model_only"] = True
     records = {"text": {"config": cfg}}
     if "vision" in selected:
         v = deepcopy(base.config["vision_config"])
@@ -561,7 +627,7 @@ def build_model(
     overrides = {
         "chat_template.jinja": Path(__file__).resolve().parents[1]
         / "chat_templates"
-        / "qwen3_8_flash_next.jinja",
+        / ("qwen4_35b_a3b.jinja" if official_fp8 else "qwen3_8_flash_next.jinja"),
         **(resource_overrides or {}),
     }
     refs, res, count, special = load_qwen_resources(

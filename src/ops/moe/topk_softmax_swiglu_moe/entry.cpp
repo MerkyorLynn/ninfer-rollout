@@ -1,4 +1,6 @@
 #include "core/nvtx.h"
+#include "core/platform.h"
+#include "ops/moe/topk_softmax_swiglu_moe/fp8/rtx5090/shapes/h2048_i512_e256_k8/launch.h"
 #include "ninfer/ops/moe.h"
 #include "ops/moe/kernels/cuda/block_scaled/workspace.h"
 #include "ops/moe/kernels/cuda/groupwise_int/workspace.h"
@@ -20,6 +22,7 @@ struct CallStorage {
     routing::RouteStorage route;
     integer::ExpertStorage experts;
     block_scaled::Storage block_scaled;
+    Tensor fp8_f32_activation;
 };
 
 template <class Arena>
@@ -33,6 +36,10 @@ CallStorage allocate(Arena& arena, const impl::Plan& plan, int tokens, const Moe
     if (routed) {
         // Router scratch remains live during PDL overlap with expert activations.
         out.route = routing::allocate_route(arena, plan.router, tokens, p.experts);
+    }
+    if (plan.implementation == kernel::ExpertImplementation::Fp8BlockF32) {
+        out.fp8_f32_activation = impl::fp8_f32::allocate_activation(arena, tokens);
+        return out;
     }
     if (plan.implementation == kernel::ExpertImplementation::BlockScaled) {
         out.block_scaled = block_scaled::allocate(arena, plan.block_scaled, tokens, routed,
@@ -108,6 +115,20 @@ void topk_softmax_swiglu_moe(const Tensor& x, const MoeProfile& profile, const M
         storage.experts.token_validity      = token_validity;
         storage.block_scaled.token_validity = token_validity;
         const ScaledSwiGLUTerm shared{weights.shared, storage.shared};
+#if NINFER_TARGET_RTX5090
+        if (plan.implementation == kernel::ExpertImplementation::Fp8BlockF32) {
+            if (subset.kind == ExpertSubsetKind::None) {
+                routing::launch_shared_gate(input, weights.control, storage.shared, token_validity,
+                                            execution);
+            } else {
+                routing::launch_route(input, weights.control, storage.routes, storage.shared,
+                                      plan.router, storage.route, {}, token_validity, execution);
+            }
+            impl::fp8_f32::launch(input, weights.routed, storage.routes, subset, shared, mode,
+                                  output, storage.fp8_f32_activation, token_validity, execution);
+            continue;
+        }
+#endif
         if (plan.implementation == kernel::ExpertImplementation::BlockScaled) {
             block_scaled::launch_control_shared(
                 input, weights, storage.routes, subset, storage.shared, storage.route.scores,

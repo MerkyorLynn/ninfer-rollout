@@ -4,6 +4,7 @@
 #include "text/tokenizer.h"
 
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -19,6 +20,7 @@ struct TextResources {
     std::shared_ptr<const std::vector<TokenId>> control_tokens;
     std::uint32_t public_token_count = 0;
     std::vector<TokenId> stop_token_ids;
+    std::optional<TokenId> special_reasoning_close;
 };
 
 std::vector<TokenId> parse_stop_tokens(std::string_view generation_config,
@@ -26,6 +28,7 @@ std::vector<TokenId> parse_stop_tokens(std::string_view generation_config,
 
 void parse_text_resources(TextResources& resources, std::uint32_t embedding_rows);
 
-void prepare_control_tokens(TextResources&, std::string_view text, std::string_view close);
+void prepare_control_tokens(TextResources&, std::string_view text, std::string_view close,
+                            bool allow_special_close = false);
 
 } // namespace ninfer::models::frontend

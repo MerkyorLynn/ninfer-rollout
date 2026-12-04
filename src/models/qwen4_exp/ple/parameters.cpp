@@ -21,24 +21,33 @@ LookupParameters load_lookup_parameters(const artifact::Reader& reader,
     result.shards.reserve(table.parts.size());
     for (const auto& part : table.parts) {
         const auto& geometry = reader.geometry(part.object);
-        if (geometry.format != QType::NF4_G16_E4M3FN ||
-            geometry.layout != QuantLayout::RowPagedG16_4K || geometry.shape.size() != 2 ||
-            geometry.shape[1] != kRowElements || part.begin || part.end != geometry.elements) {
-            throw ArtifactError("PLE requires complete NF4 shards with width 160");
+        const bool nf4 = geometry.format == QType::NF4_G16_E4M3FN &&
+                         geometry.layout == QuantLayout::RowPagedG16_4K;
+        const bool fp8 = geometry.format == QType::FP8_E4M3FN_ROW_BF16 &&
+                         geometry.layout == QuantLayout::RowScale;
+        const auto row_elements = nf4 ? kRowElements : 128;
+        if ((!nf4 && !fp8) || geometry.shape.size() != 2 ||
+            geometry.shape[1] != row_elements || part.begin || part.end != geometry.elements ||
+            (!result.shards.empty() && result.row_elements != row_elements)) {
+            throw ArtifactError("PLE requires homogeneous complete NF4/160 or FP8/128 shards");
         }
+        result.row_elements = row_elements;
         result.rows = checked_add(result.rows, geometry.shape[0], "PLE rows");
-        std::array<std::byte, 4> word{};
-        reader.read_into(checked_add(reader.directory().tensor(part.object).offset,
-                                     geometry.matrix_scale_offset, "PLE divisor offset"),
-                         word);
-        const auto divisor = std::bit_cast<float>(read_u32_le(word.data()));
-        if (!(divisor > 0) || !std::isfinite(divisor)) {
-            throw ArtifactError("PLE requires a positive finite divisor");
+        float divisor = 0.F;
+        if (nf4) {
+            std::array<std::byte, 4> word{};
+            reader.read_into(checked_add(reader.directory().tensor(part.object).offset,
+                                         geometry.matrix_scale_offset, "PLE divisor offset"),
+                             word);
+            divisor = std::bit_cast<float>(read_u32_le(word.data()));
+            if (!(divisor > 0) || !std::isfinite(divisor)) {
+                throw ArtifactError("PLE requires a positive finite divisor");
+            }
         }
         result.shards.push_back({part.object, geometry, result.rows, divisor});
     }
     if (result.rows > std::numeric_limits<std::uint32_t>::max() ||
-        checked_mul(result.rows, kRowElements, "PLE elements") != table.elements) {
+        checked_mul(result.rows, result.row_elements, "PLE elements") != table.elements) {
         throw ArtifactError("PLE table logical extent is inconsistent");
     }
     if (controls.size() != 280) throw ArtifactError("invalid PLE hash controls resource");

@@ -18,4 +18,7 @@ inline int registered_query_heads(int kv) {
 #endif
     return 0;
 }
+inline bool supports_query_heads(int query, int kv) {
+    return query > 0 && (query == registered_query_heads(kv) || (query == 16 && kv == 2));
+}
 } // namespace ninfer::ops::detail::qsa

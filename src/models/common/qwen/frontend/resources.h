@@ -48,6 +48,7 @@ struct FrontendResources {
     std::string_view preprocessor_config_json;
     std::string_view video_preprocessor_config_json;
     std::optional<frontend::ProcessorOptions> processor;
+    bool qwen4_reasoning = false;
 };
 
 struct MediaGeometry {

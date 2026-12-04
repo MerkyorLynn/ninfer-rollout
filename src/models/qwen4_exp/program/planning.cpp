@@ -34,7 +34,8 @@ std::shared_ptr<const moe::Plan> describe_moe_plan(const execution::ModelProfile
     std::vector<moe::LayerSpec> layers;
     for (std::size_t i = 0; i < p.text.layers.size(); ++i) {
         const auto& m = p.text.layers[i].moe;
-        moe::LayerSpec layer{m.bank, m.math, ops::MoeEpilogue::Write, {}, {64, 15}};
+        const bool gpu_only = m.math.routed.ffn.down_type == QType::FP8_E4M3FN_BLOCK128X128_FP32;
+        moe::LayerSpec layer{m.bank, m.math, ops::MoeEpilogue::Write, {}, {gpu_only ? 0 : 64, 15}};
         if (o.expert_priority)
             layer.priority = (*o.expert_priority)[i];
         else if (const auto priority = default_expert_priority(p.config.text, i); !priority.empty())
@@ -96,7 +97,8 @@ ExecutionPlan physical_plan(std::shared_ptr<const execution::ModelProfile> profi
     out.ple.max_positions = dimension(std::max<std::uint64_t>(
         o.prefill_chunk, std::uint64_t(o.max_concurrency) * (o.speculative.draft_tokens + 1)));
     if (out.profile->ple_placement == ple::Placement::Disk) {
-        out.ple_upload        = ple::UploadSlots::memory(out.ple.max_positions, 2);
+        out.ple_upload        = ple::UploadSlots::memory(out.ple.max_positions, 2,
+                                                               out.profile->config.text.ple.embedding);
         out.ple_prepare_bytes = ple::disk::PrepareService::memory_bytes(table, out.ple, 2);
     }
     if (out.profile->local.size > 1 && o.context_cache.host_capacity_bytes.value_or(0)) {

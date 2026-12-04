@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <numeric>
@@ -72,9 +73,35 @@ private:
     std::vector<std::uint32_t> slots_;
 };
 
+void decode_row(std::span<const std::byte> bytes, const Nf4Bf16Lut* lut,
+                std::span<std::uint16_t> output) {
+    if (lut) {
+        decode_nf4_row(bytes.first(kNf4RowBytes), *lut, output);
+        return;
+    }
+    const auto scale_word = std::to_integer<std::uint32_t>(bytes[kFp8RowElements]) |
+                            (std::to_integer<std::uint32_t>(bytes[kFp8RowElements + 1]) << 8);
+    const auto scale = std::bit_cast<float>(scale_word << 16);
+    if (!std::isfinite(scale) || scale < 0.F)
+        throw std::invalid_argument("invalid PLE FP8 row scale");
+    for (std::size_t d = 0; d < output.size(); ++d) {
+        const auto code = std::to_integer<unsigned>(bytes[d]);
+        const auto magnitude = code & 127u;
+        if (magnitude == 127) throw std::invalid_argument("invalid PLE FP8 row code");
+        const int exponent = magnitude >> 3;
+        const float fraction = static_cast<float>(magnitude & 7u);
+        const float abs_value = exponent ? std::ldexp(1.F + fraction / 8.F, exponent - 7)
+                                         : std::ldexp(fraction, -9);
+        const auto decoded = (code & 128u ? -abs_value : abs_value) * scale;
+        if (!std::isfinite(decoded)) throw std::invalid_argument("PLE FP8 row overflow");
+        const auto bits = std::bit_cast<std::uint32_t>(decoded);
+        output[d] = std::uint16_t((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+    }
+}
+
 struct CacheEntry {
     std::uint32_t row = none;
-    std::array<std::byte, kRowBytes> bytes;
+    std::array<std::byte, kMaxRowBytes> bytes;
 };
 
 struct alignas(128) CacheSet {
@@ -93,7 +120,7 @@ struct RowReader::Impl {
     struct Row {
         std::uint32_t id = 0, head = none, parts = 0, active = 0;
         const Nf4Bf16Lut* lut = nullptr;
-        std::array<std::byte, kRowBytes> bytes;
+        std::array<std::byte, kMaxRowBytes> bytes;
         std::exception_ptr error;
         bool ready = false, abandoned = false, indexed = false;
     };
@@ -118,6 +145,7 @@ struct RowReader::Impl {
     };
 
     const Table& table;
+    const std::uint32_t row_elements;
     std::uint32_t owner_rows, part_capacity, read_bytes = 4096;
     std::vector<Owner> owners;
     std::vector<Target> targets;
@@ -165,7 +193,8 @@ struct RowReader::Impl {
                    capacity(std::uint64_t(count) * per_owner),
                    0,
                    static_cast<std::uint32_t>(
-                       std::min<std::size_t>(kRowBytes, table.max_row_segments + 1)),
+                       std::min<std::size_t>(kMaxRowBytes, (table.max_row_segments + 1) *
+                                                            (table.separate_scale_plane ? 2 : 1))),
                    depth,
                    cache_bytes / sizeof(CacheSet),
                    table.max_row_segments};
@@ -180,7 +209,8 @@ struct RowReader::Impl {
         : Impl(table, describe(table.geometry(), count, per_owner, depth, cache_bytes)) {}
 
     Impl(const Table& table, const Layout& layout)
-        : table(table), owner_rows(layout.owner_rows), part_capacity(layout.parts),
+        : table(table), row_elements(table.parameters().row_elements),
+          owner_rows(layout.owner_rows), part_capacity(layout.parts),
           read_bytes(layout.read_bytes), owners(layout.owners), targets(layout.rows),
           rows(layout.rows), fragments(layout.fragments), pages(layout.fragments),
           inflight(layout.depth, none), ready_rows(layout.rows), row_index(layout.rows),
@@ -306,7 +336,7 @@ struct RowReader::Impl {
         std::array<std::uint16_t, kRowElements> decoded;
         if (!row.abandoned && !row.error) {
             try {
-                decode_nf4_row(row.bytes, *row.lut, decoded);
+                decode_row(row.bytes, row.lut, std::span(decoded).first(row_elements));
                 cache_row(row);
             } catch (...) { row.error = std::current_exception(); }
         }
@@ -321,8 +351,8 @@ struct RowReader::Impl {
             else if (row.abandoned)
                 throw std::logic_error("active PLE row was abandoned");
             else
-                std::copy(decoded.begin(), decoded.end(),
-                          owner.output.begin() + std::size_t(t % owner_rows) * kRowElements);
+                std::copy_n(decoded.begin(), row_elements,
+                            owner.output.begin() + std::size_t(t % owner_rows) * row_elements);
             --owner.pending;
             target.active = false;
         }
@@ -380,7 +410,7 @@ RowReader::~RowReader() = default;
 void RowReader::begin(std::uint32_t id, std::span<std::uint16_t> output, bool required) {
     auto& p = *impl_;
     if (id >= p.owners.size() || p.owners[id].bound || output.empty() ||
-        output.size() % kRowElements || output.size() / kRowElements > p.owner_rows)
+        output.size() % p.row_elements || output.size() / p.row_elements > p.owner_rows)
         throw std::invalid_argument("invalid PLE row output");
     auto& o    = p.owners[id];
     o.output   = output;
@@ -392,7 +422,7 @@ void RowReader::begin(std::uint32_t id, std::span<std::uint16_t> output, bool re
 void RowReader::request(std::uint32_t owner_id, std::uint32_t destination, std::uint32_t row_id) {
     auto& p     = *impl_;
     auto& owner = p.owner(owner_id);
-    if (destination >= owner.output.size() / kRowElements || row_id >= p.table.parameters().rows)
+    if (destination >= owner.output.size() / p.row_elements || row_id >= p.table.parameters().rows)
         throw std::invalid_argument("invalid PLE row request");
     const auto target_id = owner_id * p.owner_rows + destination;
     auto& target         = p.targets[target_id];
@@ -414,50 +444,53 @@ void RowReader::request(std::uint32_t owner_id, std::uint32_t destination, std::
             row.ready = true;
             ++p.stats.cache_hits;
         } else {
-            const auto count =
-                artifact::map_file_range(source.object, source.offset, kRowBytes, p.segments);
             std::uint32_t part = 0;
-            for (std::size_t s = 0; s < count; ++s) {
-                const auto& segment  = p.segments[s];
-                std::uint64_t copied = 0;
-                while (copied < segment.bytes) {
-                    const auto position = segment.file_offset + copied;
-                    const auto offset   = position / p.read_bytes * p.read_bytes;
-                    const auto prefix   = std::uint32_t(position - offset);
-                    const auto bytes =
-                        std::min<std::uint64_t>(p.read_bytes - prefix, segment.bytes - copied);
-                    const auto hash = mix(offset ^ (std::uint64_t(segment.file_index) << 32));
-                    auto page       = p.page_index.find(hash, [&](auto i) {
-                        return p.pages[i].offset == offset && p.pages[i].file == segment.file_index;
-                    });
-                    if (page == none) {
-                        if (p.free_pages.empty())
-                            throw std::logic_error("PLE page capacity exhausted");
-                        page = p.free_pages.back();
-                        p.free_pages.pop_back();
-                        p.pages[page].offset   = offset;
-                        p.pages[page].file     = segment.file_index;
-                        p.pages[page].required = owner.required;
-                        p.page_index.insert(hash, page);
-                        p.queue_page(page);
-                    } else {
-                        ++p.stats.shared_pages;
-                        if (owner.required) p.promote(page);
+            const auto map = [&](std::uint64_t offset, std::size_t size, std::size_t destination_base) {
+                const auto count = artifact::map_file_range(source.object, offset, size, p.segments);
+                for (std::size_t s = 0; s < count; ++s) {
+                    const auto& segment  = p.segments[s];
+                    std::uint64_t copied = 0;
+                    while (copied < segment.bytes) {
+                        const auto position = segment.file_offset + copied;
+                        const auto offset   = position / p.read_bytes * p.read_bytes;
+                        const auto prefix   = std::uint32_t(position - offset);
+                        const auto bytes =
+                            std::min<std::uint64_t>(p.read_bytes - prefix, segment.bytes - copied);
+                        const auto hash = mix(offset ^ (std::uint64_t(segment.file_index) << 32));
+                        auto page       = p.page_index.find(hash, [&](auto i) {
+                            return p.pages[i].offset == offset && p.pages[i].file == segment.file_index;
+                        });
+                        if (page == none) {
+                            if (p.free_pages.empty())
+                                throw std::logic_error("PLE page capacity exhausted");
+                            page = p.free_pages.back();
+                            p.free_pages.pop_back();
+                            p.pages[page].offset   = offset;
+                            p.pages[page].file     = segment.file_index;
+                            p.pages[page].required = owner.required;
+                            p.page_index.insert(hash, page);
+                            p.queue_page(page);
+                        } else {
+                            ++p.stats.shared_pages;
+                            if (owner.required) p.promote(page);
+                        }
+                        if (part == p.part_capacity)
+                            throw std::logic_error("PLE row fragment capacity exceeded");
+                        const auto f       = id * p.part_capacity + part++;
+                        p.fragments[f]     = {page,
+                                              p.pages[page].head,
+                                              id,
+                                              prefix,
+                                              std::uint16_t(destination_base + segment.destination_offset + copied),
+                                              std::uint16_t(bytes)};
+                        p.pages[page].head = f;
+                        ++row.parts;
+                        copied += bytes;
                     }
-                    if (part == p.part_capacity)
-                        throw std::logic_error("PLE row fragment capacity exceeded");
-                    const auto f       = id * p.part_capacity + part++;
-                    p.fragments[f]     = {page,
-                                          p.pages[page].head,
-                                          id,
-                                          prefix,
-                                          std::uint16_t(segment.destination_offset + copied),
-                                          std::uint16_t(bytes)};
-                    p.pages[page].head = f;
-                    ++row.parts;
-                    copied += bytes;
                 }
-            }
+            };
+            map(source.offset, source.code_bytes, 0);
+            if (!source.lut) map(source.scale_offset, sizeof(std::uint16_t), source.code_bytes);
         }
     } else {
         ++p.stats.shared_rows;
@@ -473,8 +506,8 @@ void RowReader::request(std::uint32_t owner_id, std::uint32_t destination, std::
     row.head = target_id;
     owner.targets.push_back(target_id);
     if (row.ready) {
-        decode_nf4_row(row.bytes, *row.lut,
-                       owner.output.subspan(std::size_t(destination) * kRowElements, kRowElements));
+        decode_row(row.bytes, row.lut,
+                   owner.output.subspan(std::size_t(destination) * p.row_elements, p.row_elements));
     } else {
         ++row.active;
         ++owner.pending;
@@ -485,7 +518,7 @@ void RowReader::request(std::uint32_t owner_id, std::uint32_t destination, std::
 void RowReader::cancel(std::uint32_t id, std::uint32_t begin, std::uint32_t end) {
     auto& p     = *impl_;
     auto& owner = p.owner(id);
-    if (begin > end || end > owner.output.size() / kRowElements)
+    if (begin > end || end > owner.output.size() / p.row_elements)
         throw std::invalid_argument("invalid PLE cancellation range");
     if (begin == end) return;
     for (auto t : owner.targets) {

@@ -42,17 +42,25 @@ void parse_text_resources(TextResources& resources, std::uint32_t embedding_rows
 }
 
 void prepare_control_tokens(TextResources& resources, std::string_view text,
-                            std::string_view close) {
+                            std::string_view close, bool allow_special_close) {
     auto tokens = std::make_shared<const std::vector<TokenId>>(resources.tokenizer->encode(text));
+    std::optional<TokenId> special_close;
+    if (allow_special_close) {
+        for (const auto id : *tokens) {
+            const auto decoded = resources.tokenizer->decoded_token(id);
+            if (decoded.special && decoded.bytes == close) special_close = id;
+        }
+    }
     if (tokens->empty() || resources.tokenizer->decode(*tokens) != text ||
-        resources.tokenizer->decode(*tokens, {.skip_special_tokens = true}).find(close) ==
-            std::string::npos)
+        (!special_close && resources.tokenizer->decode(*tokens, {.skip_special_tokens = true})
+                                   .find(close) == std::string::npos))
         throw std::invalid_argument("tokenizer cannot present the thinking control suffix");
     for (auto id : *tokens)
         if (std::find(resources.stop_token_ids.begin(), resources.stop_token_ids.end(), id) !=
             resources.stop_token_ids.end())
             throw std::invalid_argument("thinking control contains a terminal token");
     resources.control_tokens = std::move(tokens);
+    resources.special_reasoning_close = special_close;
 }
 
 } // namespace ninfer::models::frontend

@@ -280,10 +280,11 @@ int main(int argc, char** argv) {
     try {
         ninfer::product::log_configuration(*logger, ninfer::product::configuration_view(cli));
         const auto& defaults = cli.launch.generation;
+        const auto thinking = cli.reasoning_effort ? std::nullopt : defaults.enable_thinking;
         ninfer::PromptInput input =
             cli.messages_path.empty()
-                ? ninfer::product::prompt_from_text(cli.prompt, defaults.enable_thinking)
-                : ninfer::product::prompt_from_messages(cli.messages_path, defaults.enable_thinking,
+                ? ninfer::product::prompt_from_text(cli.prompt, thinking)
+                : ninfer::product::prompt_from_messages(cli.messages_path, thinking,
                                                         cli.launch.engine.enable_vision);
         input.options.reasoning_effort  = cli.reasoning_effort;
         input.options.preserve_thinking = defaults.preserve_thinking;

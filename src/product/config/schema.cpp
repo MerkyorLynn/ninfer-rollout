@@ -121,7 +121,7 @@ constexpr FieldSpec kFields[] = {
     {Field::Messages, "cli.messages", "--messages", "", "FILE",
      "Messages/tools JSON; local media paths are relative to that file.", Scope::Cli},
     {Field::ReasoningEffort, "cli.reasoning_effort", "--reasoning-effort", "", "EFFORT|model",
-     "none/minimal/low/medium/high/xhigh/max; none disables thinking.", Scope::Cli},
+     "off/none/minimal/low/medium/high/xhigh/max; off and none disable thinking.", Scope::Cli},
     {Field::RawOutput, "cli.raw_output", "--raw-output", "--no-raw-output", "",
      "Emit the raw output representation.", Scope::Cli},
     {Field::PrintTokenIds, "cli.print_token_ids", "--print-token-ids", "--no-print-token-ids", "",
@@ -395,6 +395,8 @@ FieldValue parse_field_value(Field field, const RawValue& value, bool command_li
     case Field::SpecLengthPolicy:
         return enumeration(value, {"adaptive", "fixed"});
     case Field::ReasoningEffort:
+        if (const auto* name = std::get_if<std::string>(&value); name && *name == "off")
+            return std::string("none");
         return enumeration(value, {"none", "minimal", "low", "medium", "high", "xhigh", "max"});
     case Field::ConstraintKind:
         if (command_line) return enumeration(value, {"none"});

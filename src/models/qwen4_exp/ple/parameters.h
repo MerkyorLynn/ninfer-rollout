@@ -42,10 +42,15 @@ struct LookupParameters {
     HashControls hash;
     std::vector<TableShard> shards;
     std::uint64_t rows;
+    std::uint32_t row_elements = kRowElements;
+
+    [[nodiscard]] std::uint32_t embedding_elements() const noexcept {
+        return kHeads * row_elements;
+    }
 };
 
 // Parses controls and reads divisors, without materializing table rows or opening I/O backing.
-// The supported representation is complete NF4_G16_E4M3FN/RowPagedG16_4K shards of width 160.
+// The table contains homogeneous complete NF4/160 or row-scaled FP8/128 shards.
 [[nodiscard]] LookupParameters load_lookup_parameters(const artifact::Reader&,
                                                       const artifact::Binding& table,
                                                       std::span<const std::byte> controls,

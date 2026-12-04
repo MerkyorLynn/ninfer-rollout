@@ -1,13 +1,14 @@
 #include "models/qwen4_exp/ple/disk/table.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace ninfer::models::qwen4_exp::ple::disk {
 
 struct Table::Impl {
     struct Shard {
         artifact::FileObjectView object;
-        Nf4Bf16Lut lut;
+        std::optional<Nf4Bf16Lut> lut;
     };
 
     LookupParameters parameters;
@@ -25,7 +26,9 @@ struct Table::Impl {
             const auto view = backing.object(shard.object);
             max_segments    = std::max(max_segments, view.segments.size());
             try {
-                shards.push_back({view, make_nf4_bf16_lut(shard.divisor)});
+                auto lut = shard.geometry.format == QType::NF4_G16_E4M3FN
+                               ? std::optional{make_nf4_bf16_lut(shard.divisor)} : std::nullopt;
+                shards.push_back({view, std::move(lut)});
             } catch (const std::invalid_argument& e) {
                 throw artifact::ArtifactError(reader.directory().tensor(shard.object).id + ": " +
                                               e.what());
@@ -49,7 +52,12 @@ RowSource Table::row(std::uint32_t global_row) const {
         [](std::uint32_t row, const TableShard& shard) { return row < shard.row_end; });
     const auto local   = global_row - (it->row_end - it->geometry.shape[0]);
     const auto& source = impl_->shards[it - parameters.shards.begin()];
-    return {source.object, weight_paged_row_offset(it->geometry, local), &source.lut};
+    if (source.lut) {
+        return {source.object, weight_paged_row_offset(it->geometry, local), 0,
+                kNf4RowBytes, &*source.lut};
+    }
+    return {source.object, local * kFp8RowElements, it->geometry.scale_offset + 2 * local,
+            kFp8RowElements, nullptr};
 }
 
 const LookupParameters& Table::parameters() const noexcept { return impl_->parameters; }
@@ -58,6 +66,7 @@ std::span<const io::FileView> Table::files() const noexcept { return impl_->back
 
 TableGeometry Table::geometry() const noexcept {
     TableGeometry out{impl_->max_segments};
+    out.separate_scale_plane = impl_->parameters.row_elements == kFp8RowElements;
     for (const auto file : files()) {
         out.memory_alignment = std::max(out.memory_alignment, std::size_t(file.memory_alignment));
         out.read_alignment   = std::max({out.read_alignment, std::size_t(file.offset_alignment),

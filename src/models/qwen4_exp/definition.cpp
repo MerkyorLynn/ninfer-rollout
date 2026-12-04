@@ -80,11 +80,12 @@ std::shared_ptr<const ModelDefinition> read_definition(const artifact::Reader& r
     const auto table =
         binder.parameter("text/layers/" + std::to_string(c.ple.layer) + "/ple/table",
                          {std::uint64_t(c.ple.shards) * c.ple.rows_per_shard, c.ple.row_width},
-                         QType::NF4_G16_E4M3FN);
+                         c.ple.row_width == 128 ? QType::FP8_E4M3FN_ROW_BF16
+                                                : QType::NF4_G16_E4M3FN);
     auto lookup = ple::load_lookup_parameters(
         reader, table.binding, binder.resource_bytes(binder.resource("text", "ple_hash_controls")),
         {c.ple.ngram_size, c.ple.heads_per_ngram});
-    if (lookup.shards.size() != c.ple.shards)
+    if (lookup.row_elements != c.ple.row_width || lookup.shards.size() != c.ple.shards)
         throw artifact::ArtifactError("PLE table shard count differs from config");
     for (const auto& shard : lookup.shards)
         if (shard.geometry.shape[0] != c.ple.rows_per_shard)

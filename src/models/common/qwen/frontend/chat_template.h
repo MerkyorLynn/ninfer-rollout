@@ -132,11 +132,13 @@ public:
                                       ChatRenderOptions options         = {},
                                       const PreparationControl& control = {}) const;
 
-    explicit CompiledChatTemplate(models::frontend::ChatTemplate compiled)
-        : compiled_(std::move(compiled)) {}
+    explicit CompiledChatTemplate(models::frontend::ChatTemplate compiled,
+                                  bool qwen4_reasoning = false)
+        : compiled_(std::move(compiled)), qwen4_reasoning_(qwen4_reasoning) {}
 
 private:
     models::frontend::ChatTemplate compiled_;
+    bool qwen4_reasoning_;
 };
 
 } // namespace ninfer::models::qwen::frontend

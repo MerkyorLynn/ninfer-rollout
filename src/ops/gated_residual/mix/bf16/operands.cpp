@@ -1,5 +1,6 @@
 #include "ops/gated_residual/mix/bf16/operands.h"
 #include "ops/common/host/operands.h"
+#include "core/platform.h"
 
 #include <array>
 #include <stdexcept>
@@ -45,8 +46,13 @@ std::array<common::operand::Range, 3> input_ranges(Weights weights, const Tensor
 } // namespace
 
 void describe_weights(Weights weights) {
-    describe_matrix(weights.down, down_rows(weights.kind), kResidualWidth);
-    describe_matrix(weights.up, kResidualWidth, kRank);
+    const int width = weights.up.n;
+    const int rank = weights.up.k;
+    const bool flash_next = width == kResidualWidth && rank == kRank;
+    const bool qwen4 = NINFER_TARGET_RTX5090 && width == 2048 * kStreams && rank == 256;
+    require(flash_next || qwen4, "unsupported residual width or low-rank extent");
+    describe_matrix(weights.down, down_rows(weights.kind, rank), width);
+    describe_matrix(weights.up, width, rank);
 }
 
 void validate_interval(std::int32_t first, std::int32_t last) {
@@ -63,8 +69,9 @@ Operands validate(Weights weights, const Tensor& normalized, Tensor& output, Ten
             "weights require aligned device backing");
     const int m = normalized.ne[2];
     require(m > 0, "columns must be positive");
-    (void)tensor(normalized, DType::BF16, kWidth, kStreams, m, execution.device());
-    const auto out    = tensor(output, DType::BF16, kWidth, m, 1, execution.device());
+    const int width = weights.up.n / kStreams;
+    (void)tensor(normalized, DType::BF16, width, kStreams, m, execution.device());
+    const auto out    = tensor(output, DType::BF16, width, m, 1, execution.device());
     const auto inputs = input_ranges(weights, normalized);
     for (const auto input : inputs) common::operand::disjoint(out, input, kOp);
     if (injection) {
@@ -77,7 +84,7 @@ Operands validate(Weights weights, const Tensor& normalized, Tensor& output, Ten
             weights.up.qdata,
             output.data,
             injection ? static_cast<float*>(injection->data) : nullptr,
-            m};
+            m, width};
 }
 
 void validate_scratch(Weights weights, const Tensor& normalized, const Tensor& output,

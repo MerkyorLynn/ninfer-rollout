@@ -39,7 +39,15 @@ struct ContentSource {
     std::uint32_t reasoning_tag = 0;
 };
 
-Json template_parameters(const ChatRenderOptions& options, const Json& special_tokens) {
+std::string_view qwen4_reasoning_effort(std::string_view effort) {
+    if (effort == "max") return "xhigh";
+    if (effort == "medium") return "low";
+    if (effort == "minimal" || effort == "none") return "off";
+    return effort;
+}
+
+Json template_parameters(const ChatRenderOptions& options, const Json& special_tokens,
+                         bool qwen4_reasoning) {
     Json context =
         models::frontend::template_context(options.chat_template_kwargs_json, special_tokens);
     for (const char* name :
@@ -52,9 +60,15 @@ Json template_parameters(const ChatRenderOptions& options, const Json& special_t
     if (options.preserve_thinking)
         models::frontend::merge_template_option(context, "preserve_thinking",
                                                 *options.preserve_thinking);
+    if (qwen4_reasoning && context.contains("reasoning_effort") &&
+        context["reasoning_effort"].is_string()) {
+        const auto& name = context["reasoning_effort"].get_ref<const std::string&>();
+        context["reasoning_effort"] = std::string(qwen4_reasoning_effort(name));
+    }
     if (options.reasoning_effort) {
-        const auto name = reasoning_effort_name(*options.reasoning_effort);
+        auto name = reasoning_effort_name(*options.reasoning_effort);
         if (name.empty()) throw std::invalid_argument("invalid reasoning effort");
+        if (qwen4_reasoning) name = qwen4_reasoning_effort(name);
         models::frontend::merge_template_option(context, "reasoning_effort", name);
     }
     if (options.add_vision_id)
@@ -66,12 +80,14 @@ Json template_parameters(const ChatRenderOptions& options, const Json& special_t
     }
     if (context.contains("reasoning_effort")) {
         const auto& effort = context["reasoning_effort"];
-        if (!effort.is_string() ||
-            (effort != "none" && effort != "minimal" && effort != "low" && effort != "medium" &&
-             effort != "high" && effort != "xhigh" && effort != "max")) {
+        const bool native = effort == "low" || effort == "high" || effort == "xhigh";
+        const bool valid = qwen4_reasoning ? native || effort == "off"
+            : native || effort == "none" || effort == "minimal" || effort == "medium" ||
+                  effort == "max";
+        if (!effort.is_string() || !valid) {
             throw std::invalid_argument("invalid reasoning_effort template parameter");
         }
-        const bool thinking = effort != "none";
+        const bool thinking = effort != "none" && effort != "off";
         if (context.contains("enable_thinking") && context["enable_thinking"] != thinking) {
             throw RequestError(RequestErrorKind::ConflictingPromptOptions,
                                "reasoning_effort conflicts with enable_thinking",
@@ -126,7 +142,7 @@ RenderedChat CompiledChatTemplate::render(const std::vector<ChatMessage>& messag
     models::frontend::check_preparation_control(control, "chat template");
     const bool continuation =
         options.continuation == PromptContinuationMode::ContinueFinalAssistant;
-    Json context = template_parameters(options, compiled_.special_tokens);
+    Json context = template_parameters(options, compiled_.special_tokens, qwen4_reasoning_);
     if (continuation) {
         if (context.value("enable_thinking", false))
             throw RequestError(RequestErrorKind::UnsupportedPromptContinuation,

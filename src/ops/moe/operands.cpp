@@ -79,6 +79,16 @@ void validate_expert_profile(const RoutedSwiGLUProfile& p) {
     }
 
     require(!p.ffn.clamp_limit, "routed SwiGLU: clamped profile is not registered");
+#if NINFER_TARGET_RTX5090
+    if (f.gate_up_type == QType::FP8_E4M3FN_BLOCK128X128_FP32) {
+        require(f.hidden == 2048 && f.intermediate == 512 && p.experts == 256 && p.top_k == 8 &&
+                    f.down_type == f.gate_up_type && f.gate_up_layout == QuantLayout::BlockScaleM128K128 &&
+                    f.down_layout == f.gate_up_layout && valid_linear_policy(f.gate_up_policy) &&
+                    valid_linear_policy(f.down_policy),
+                "routed SwiGLU: unsupported F32 block-scaled profile");
+        return;
+    }
+#endif
     validate_route_profile({p.ffn.hidden, p.experts, p.top_k});
     if (f.hidden == 2560) {
         const bool nvfp4 = f.gate_up_type == QType::NVFP4 &&
@@ -112,8 +122,10 @@ void validate_expert_profile(const RoutedSwiGLUProfile& p) {
 void validate_shared_profile(const SwiGLUProfile& p, int hidden) {
     require(!p.softcap, "shared SwiGLU: softcap is not registered");
     require(!p.clamp_limit, "shared SwiGLU: clamped profile is not registered");
-    if (hidden == 2560) {
-        require(p.hidden == hidden && (p.intermediate == 320 || p.intermediate == 640) &&
+    if (hidden == 2560 || (hidden == 2048 && p.gate_up_type == QType::BF16)) {
+        require(p.hidden == hidden &&
+                    (hidden == 2048 ? p.intermediate == 512
+                                    : (p.intermediate == 320 || p.intermediate == 640)) &&
                     p.gate_up_type == QType::BF16 && p.down_type == QType::BF16 &&
                     p.gate_up_layout == QuantLayout::Contiguous &&
                     p.down_layout == QuantLayout::Contiguous &&

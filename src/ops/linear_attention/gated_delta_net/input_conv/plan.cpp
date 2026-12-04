@@ -14,6 +14,8 @@ ProjectionPlan select_projection_plan(const WeightProfile& weights, std::int32_t
 ConvPlan select_conv_plan(const WeightProfile& weights, Batch batch) {
     ConvPlan plan{select_projection_plan(weights, batch.columns())};
     switch (weights.format) {
+    case Format::Bf16:
+        break;
     case Format::Q4Q5:
         if (batch.rows == 1 && (batch.tokens <= 3 || batch.tokens == 5 || batch.tokens == 6))
             plan.kernel = ConvKernel::Q4Q5Fused;

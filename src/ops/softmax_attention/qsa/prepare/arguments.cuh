@@ -57,6 +57,7 @@ struct PrepareArguments {
     double frequency[32];
     int token_begin = 0, row_begin = 0;
     std::int64_t rope_axis_stride = 0, rope_row_stride = 0;
+    int query_heads = 0;
 };
 
 struct RaggedPrepareArguments : PrepareArguments {

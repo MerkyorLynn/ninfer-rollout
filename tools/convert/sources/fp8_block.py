@@ -1,4 +1,4 @@
-"""Import published E4M3FN matrices with BF16 128-by-128 block multipliers."""
+"""Import published E4M3FN matrices with 128-by-128 block multipliers."""
 
 from __future__ import annotations
 
@@ -9,14 +9,17 @@ from .safetensors import SafetensorsSource
 
 
 def fp8_block_source(
-    store: SafetensorsSource, prefix: str, shape: tuple[int, int]
+    store: SafetensorsSource, prefix: str, shape: tuple[int, int], *, scale_dtype: str = "BF16"
 ) -> LogicalSource:
     n, k = shape
     if n % 128 or k % 128:
         raise ValueError("FP8 block import requires N and K divisible by 128")
+    if scale_dtype not in ("BF16", "F32"):
+        raise ValueError(f"Unsupported block FP8 multiplier dtype {scale_dtype}")
+    format = "fp8_e4m3fn_block128x128_" + ("fp32" if scale_dtype == "F32" else "bf16")
     for suffix, dims, dtype in (
         ("weight", shape, "F8_E4M3"),
-        ("weight_scale_inv", (n // 128, k // 128), "BF16"),
+        ("weight_scale_inv", (n // 128, k // 128), scale_dtype),
     ):
         info = store.describe(prefix + "." + suffix)
         if info.shape != dims or info.dtype != dtype:
@@ -32,7 +35,7 @@ def fp8_block_source(
             last // 128 * (k // 128),
         )
         return EncodedRows(
-            "fp8_e4m3fn_block128x128_bf16",
+            format,
             codes.view(torch.uint8).reshape(last - first, k),
             scales.reshape((last - first) // 128, k // 128),
         )
@@ -54,5 +57,5 @@ def fp8_block_source(
         f"{store.path}:{prefix} (block FP8)",
         values,
         encoded,
-        encoded_format="fp8_e4m3fn_block128x128_bf16",
+        encoded_format=format,
     )

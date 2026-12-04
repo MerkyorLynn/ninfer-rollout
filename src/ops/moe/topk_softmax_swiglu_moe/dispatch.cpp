@@ -12,6 +12,10 @@ const ShapePolicy& shape_dispatch(const MoeProfile& profile) {
                                                             : fp8_h2560_i320_e512_k10();
 #endif
     switch (profile.routed.ffn.down_type) {
+#if NINFER_TARGET_RTX5090
+    case QType::FP8_E4M3FN_BLOCK128X128_FP32:
+        return fp8_f32_h2048_i512_e256_k8();
+#endif
     case QType::FP8_E4M3FN_BLOCK128X128_BF16:
         return fp8_h2560_i640_e512_k10();
     case QType::NVFP4:

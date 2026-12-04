@@ -111,10 +111,10 @@ PreparePlan select_prepare_plan(const PrepareArguments& args, float theta, bool 
 template <KvCacheStorage Storage, bool BoundedPhase, bool VectorWeights, int KvHeads, bool Queries,
           bool Ragged>
 void submit(const PrepareInput<Ragged>& args, PreparePlan plan, cudaStream_t stream) {
-    constexpr int groups = PrepareGeometry<KvHeads, Queries>::groups;
+    const int groups = PrepareGeometry<KvHeads, Queries>(args.query_heads).groups;
     const auto launch    = [&]<bool TokenMajor>() {
         constexpr bool vector_kv  = KvHeads == 4 || (NINFER_TARGET_RTX5090 && KvHeads == 2);
-        constexpr int token_limit = TokenMajor ? INT_MAX / groups : INT_MAX;
+        const int token_limit = TokenMajor ? INT_MAX / groups : INT_MAX;
         for (std::int64_t row = 0; row < args.batch; row += 65535) {
             for (std::int64_t token = 0; token < args.tokens; token += token_limit) {
                 auto window        = args;
@@ -218,6 +218,7 @@ void launch_prepare(const QsaProjectionView& projected, const QsaPrepareParamete
                                  parameters.kv, batch, rope_positions, before, cache, records);
     args.q      = static_cast<const __nv_bfloat16*>(projected.query.data);
     args.iq     = static_cast<const __nv_bfloat16*>(projected.index_query.data);
+    args.query_heads = projected.query.ne[1];
     args.wq     = static_cast<const __nv_bfloat16*>(parameters.query_norm.data);
     args.wiq    = static_cast<const __nv_bfloat16*>(parameters.index_query_norm.data);
     args.out_q  = static_cast<__nv_bfloat16*>(query.data);
@@ -342,6 +343,7 @@ void launch_prepare_update(const QsaProjectionView& p, const QsaPrepareParameter
     auto args           = ragged_arguments(kv, params.kv, batch, rope, before, cache);
     args.q              = static_cast<const __nv_bfloat16*>(p.query.data);
     args.iq             = static_cast<const __nv_bfloat16*>(p.index_query.data);
+    args.query_heads    = p.query.ne[1];
     args.wq             = static_cast<const __nv_bfloat16*>(params.query_norm.data);
     args.wiq            = static_cast<const __nv_bfloat16*>(params.index_query_norm.data);
     args.out_q          = static_cast<__nv_bfloat16*>(query.data);
